@@ -9,8 +9,10 @@ Shows several IP cameras (RTSP) in one window, 3 per row.
   * Settings (menu or right-click): add/remove/rename cameras, change IPs,
     move them up/down, set login and stream address type.
 
-Settings are stored in cameras.json next to the EXE, so each person who
-gets the EXE can put in their own cameras.
+Runs on Windows, macOS and Linux.
+Settings are stored in cameras.json: next to the EXE on Windows, in
+~/Library/Application Support/OutsideCameras on a Mac and in
+~/.config/OutsideCameras on Linux.
 """
 
 import json
@@ -32,12 +34,15 @@ import numpy as np  # noqa: E402
 from PIL import Image, ImageTk  # noqa: E402
 
 APP_NAME = "Outside Cameras"
-APP_VERSION = "1.0.0"
+APP_VERSION = "1.1.0"
 APP_URL = "https://github.com/777BDVGP/OutsideCameras"
 COLUMNS = 3
 INSTANCE_PORT = 47651          # local port used so a second start just shows the running copy
 RUN_KEY = r"Software\Microsoft\Windows\CurrentVersion\Run"
 RUN_NAME = "OutsideCameras"
+IS_WIN = sys.platform.startswith("win")
+IS_MAC = sys.platform == "darwin"
+OS_NAME = "Windows" if IS_WIN else ("macOS" if IS_MAC else "Linux")
 
 # Stream address presets. {user} {password} {ip} {port} are filled in.
 PRESETS = {
@@ -83,9 +88,17 @@ DEFAULT_CONFIG = {
 
 # --------------------------------------------------------------------------- config
 def app_dir():
-    if getattr(sys, "frozen", False):
+    if not getattr(sys, "frozen", False):
+        return os.path.dirname(os.path.abspath(__file__))
+    if IS_WIN:
         return os.path.dirname(sys.executable)
-    return os.path.dirname(os.path.abspath(__file__))
+    # Mac app bundles and Linux programs should not write next to themselves.
+    if IS_MAC:
+        d = os.path.expanduser("~/Library/Application Support/OutsideCameras")
+    else:
+        d = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"), "OutsideCameras")
+    os.makedirs(d, exist_ok=True)
+    return d
 
 
 CONFIG_PATH = os.path.join(app_dir(), "cameras.json")
@@ -298,14 +311,14 @@ img{position:absolute;top:0;left:0;width:100%;height:100%;object-fit:contain}
 </style></head><body>
 <img id="v" alt=""><div id="sel"></div>
 <div id="msg">Connecting to the PC...</div>
-<div id="hint">Click a camera (or OK) = big view &nbsp;&middot;&nbsp; click again / Back = all cameras</div>
 <script>
-var view='all', n=6, cols=3, rows=2, cur=0, failed=0;
+var view='all', n=6, cols=3, rows=2, cur=0, failed=0, keys=false, tapped=false;
 function $(i){return document.getElementById(i);}
 function layout(){cols=Math.min(3,Math.max(1,n));rows=Math.ceil(n/cols)||1;}
 function area(){var W=window.innerWidth,H=window.innerHeight,w=W,h=W*9/16;if(h>H){h=H;w=H*16/9;}
  return {x:(W-w)/2,y:(H-h)/2,w:w,h:h};}
-function drawSel(){var s=$('sel');if(view!='all'||n<2){s.style.display='none';return;}
+function hideHint(){}
+function drawSel(){var s=$('sel');if(!keys||view!='all'||n<2){s.style.display='none';return;}
  var r=area(),tw=r.w/cols,th=r.h/rows,c=cur%cols,ro=Math.floor(cur/cols);
  s.style.left=(r.x+c*tw)+'px';s.style.top=(r.y+ro*th)+'px';s.style.width=tw+'px';s.style.height=th+'px';
  s.style.display='block';}
@@ -318,13 +331,17 @@ function next(){var t=new Image();
   $('msg').style.display='block';}setTimeout(next,2000);};
  t.src='/frame.jpg?view='+view+'&t='+Date.now();}
 function full(){var d=document.documentElement;try{
- if(d.requestFullscreen&&!document.fullscreenElement)d.requestFullscreen();
+ if(d.requestFullscreen&&!document.fullscreenElement){var p=d.requestFullscreen();
+  if(p&&p.then)p.then(function(){try{screen.orientation.lock('landscape').catch(function(){});}catch(e){}}).catch(function(){});}
  else if(d.webkitRequestFullscreen&&!document.webkitFullscreenElement)d.webkitRequestFullscreen();}catch(e){}}
 function show(v){view=v;drawSel();}
-document.onclick=function(e){full();if(view!='all'){show('all');return;}
+document.onclick=function(e){hideHint();
+ if(!tapped){tapped=true;var fs=document.fullscreenElement||document.webkitFullscreenElement;
+  if(!fs&&(document.documentElement.requestFullscreen||document.documentElement.webkitRequestFullscreen)){full();return;}}
+ full();if(view!='all'){show('all');return;}
  var r=area(),c=Math.floor((e.clientX-r.x)/(r.w/cols)),ro=Math.floor((e.clientY-r.y)/(r.h/rows)),i=ro*cols+c;
  if(c>=0&&c<cols&&ro>=0&&i<n){cur=i;show(String(i));}};
-document.onkeydown=function(e){var k=e.keyCode;
+document.onkeydown=function(e){var k=e.keyCode;hideHint();keys=true;
  if(k>=49&&k<=57){if(k-49<n){cur=k-49;show(String(cur));}}
  else if(k==13){full();show(view=='all'?String(cur):'all');}
  else if(k==27||k==8||k==10009){if(view!='all'){show('all');e.preventDefault();}}
@@ -333,7 +350,6 @@ document.onkeydown=function(e){var k=e.keyCode;
   if(k==38&&cur-cols>=0)cur-=cols; if(k==40&&cur+cols<n)cur+=cols;
   drawSel();e.preventDefault();}};
 window.onresize=drawSel;
-setTimeout(function(){$('hint').style.display='none';},15000);
 layout();info();next();setInterval(info,10000);
 </script></body></html>"""
 
@@ -576,15 +592,30 @@ def test_url(url, timeout=8):
 
 
 # --------------------------------------------------------------------------- background / tray helpers
-def startup_command():
-    """Command line Windows runs at log-on: start hidden in the tray."""
+def startup_args():
+    """Program + arguments the system runs at log-on (start hidden)."""
     if getattr(sys, "frozen", False):
-        return f'"{sys.executable}" --hidden'
-    pyw = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
-    return f'"{pyw}" "{os.path.abspath(__file__)}" --hidden'
+        return [sys.executable, "--hidden"]
+    exe = sys.executable
+    if IS_WIN:
+        exe = os.path.join(os.path.dirname(sys.executable), "pythonw.exe")
+    return [exe, os.path.abspath(__file__), "--hidden"]
+
+
+def startup_command():
+    return " ".join(f'"{a}"' if a != "--hidden" else a for a in startup_args())
+
+
+MAC_AGENT = os.path.expanduser("~/Library/LaunchAgents/za.co.zanaz.outsidecameras.plist")
+LINUX_AUTOSTART = os.path.join(os.environ.get("XDG_CONFIG_HOME") or os.path.expanduser("~/.config"),
+                               "autostart", "outsidecameras.desktop")
 
 
 def startup_enabled():
+    if IS_MAC:
+        return os.path.exists(MAC_AGENT)
+    if not IS_WIN:
+        return os.path.exists(LINUX_AUTOSTART)
     try:
         import winreg
         with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY) as k:
@@ -595,6 +626,29 @@ def startup_enabled():
 
 
 def set_startup(on):
+    if IS_MAC or not IS_WIN:
+        path = MAC_AGENT if IS_MAC else LINUX_AUTOSTART
+        if not on:
+            if os.path.exists(path):
+                os.remove(path)
+            return
+        os.makedirs(os.path.dirname(path), exist_ok=True)
+        if IS_MAC:
+            from xml.sax.saxutils import escape
+            args = "".join(f"<string>{escape(a)}</string>" for a in startup_args())
+            text = ('<?xml version="1.0" encoding="UTF-8"?>\n'
+                    '<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" '
+                    '"http://www.apple.com/DTDs/PropertyList-1.0.dtd">\n'
+                    '<plist version="1.0"><dict>'
+                    '<key>Label</key><string>za.co.zanaz.outsidecameras</string>'
+                    f'<key>ProgramArguments</key><array>{args}</array>'
+                    '<key>RunAtLoad</key><true/></dict></plist>\n')
+        else:
+            text = ("[Desktop Entry]\nType=Application\nName=Outside Cameras\n"
+                    f"Exec={startup_command()}\nX-GNOME-Autostart-enabled=true\n")
+        with open(path, "w", encoding="utf-8") as f:
+            f.write(text)
+        return
     import winreg
     with winreg.OpenKey(winreg.HKEY_CURRENT_USER, RUN_KEY, 0, winreg.KEY_SET_VALUE) as k:
         if on:
@@ -672,7 +726,7 @@ class Viewer(tk.Tk):
         self.after(50, self.refresh)
         self.after(100, self._poll_requests)
 
-        if start_hidden and self.cfg["cameras"] and self.tray:
+        if start_hidden and self.cfg["cameras"]:
             self.told_about_tray = True
             self.hide_to_tray()
         elif not self.cfg["cameras"]:
@@ -680,13 +734,15 @@ class Viewer(tk.Tk):
 
     # ---- tray / background
     def _start_tray(self):
+        if not IS_WIN:
+            return  # Mac / Linux: no tray icon; the X button minimises instead
         try:
             import pystray
         except ImportError:
             return  # no tray library: the X button just closes, like before
         menu = pystray.Menu(
             pystray.MenuItem("Show cameras", lambda: self._requests.put("show"), default=True),
-            pystray.MenuItem("Start with Windows", lambda: self._requests.put("startup"),
+            pystray.MenuItem(f"Start with {OS_NAME}", lambda: self._requests.put("startup"),
                              checked=lambda item: startup_enabled()),
             pystray.Menu.SEPARATOR,
             pystray.MenuItem("Exit", lambda: self._requests.put("quit")),
@@ -731,7 +787,12 @@ class Viewer(tk.Tk):
 
     def hide_to_tray(self):
         if not self.tray:
-            self.quit_app()
+            if IS_WIN:
+                self.quit_app()   # Windows without the tray library: close, like before
+            else:
+                if self.fullscreen:
+                    self.toggle_fullscreen()
+                self.iconify()    # Mac / Linux: minimise; the picture work pauses, the TV page keeps going
             return
         if self.fullscreen:
             self.toggle_fullscreen()
@@ -761,7 +822,7 @@ class Viewer(tk.Tk):
         try:
             set_startup(not startup_enabled())
         except OSError as e:
-            messagebox.showerror(APP_NAME, f"Could not change the Windows start-up setting:\n{e}")
+            messagebox.showerror(APP_NAME, f"Could not change the {OS_NAME} start-up setting:\n{e}")
         if self.tray:
             self.tray.update_menu()
         self.startup_var.set(startup_enabled())
@@ -774,9 +835,11 @@ class Viewer(tk.Tk):
         view.add_command(label="Full screen  (F11)", command=self.toggle_fullscreen)
         view.add_command(label="Show all cameras  (Esc)", command=lambda: self.show_single(None))
         view.add_separator()
-        view.add_command(label="Hide to tray  (X button)", command=self.hide_to_tray)
+        view.add_command(label="Hide to tray  (X button)" if IS_WIN else "Minimise  (X button)",
+                         command=self.hide_to_tray)
         self.startup_var = tk.BooleanVar(value=startup_enabled())
-        view.add_checkbutton(label="Start with Windows (hidden in tray)", variable=self.startup_var,
+        view.add_checkbutton(label="Start with Windows (hidden in tray)" if IS_WIN
+                             else f"Start with {OS_NAME} (minimised)", variable=self.startup_var,
                              command=lambda: (self.startup_var.set(not self.startup_var.get()),
                                               self.toggle_startup()))
         view.add_separator()
@@ -792,9 +855,12 @@ class Viewer(tk.Tk):
                             "Drag a camera onto another camera to swap their places.\n\n"
                             "Double-click a camera to show it big. Double-click or Esc to go back.\n\n"
                             "F11 = full screen.\n\n"
-                            "The X button hides the program next to the clock (tray) - the cameras stay "
-                            "connected so they show immediately. Click the camera icon to open it again; "
-                            "right-click the icon (or View > Exit program) to really close it.\n\n"
+                            + ("The X button hides the program next to the clock (tray) - the cameras stay "
+                               "connected so they show immediately. Click the camera icon to open it again; "
+                               "right-click the icon (or View > Exit program) to really close it.\n\n"
+                               if IS_WIN else
+                               "The X button minimises the program - the cameras stay connected and the TV "
+                               "page keeps working. Use View > Exit program to really close it.\n\n") +
                             "Right-click a camera or use 'Settings / Cameras' to add cameras, "
                             "change IP addresses, names, login and stream type.\n\n"
                             "'Show on TV...' gives the web address to open in a Smart TV's Internet "
@@ -838,8 +904,8 @@ class Viewer(tk.Tk):
                             "then add it to Bookmarks so next time it is one click.\n\n"
                             "On the TV: click a camera (or press OK) for a big view, click again or press "
                             "Back for all cameras. Arrows choose a camera.\n\n"
-                            "This program must keep running on the PC (it may be hidden in the tray).\n"
-                            "If Windows asked about the firewall, tick 'Private networks' and Allow.\n\n"
+                            "This program must keep running on the computer (hidden or minimised is fine).\n"
+                            "If the computer asked about the firewall / incoming connections, Allow it.\n\n"
                             "(The address has been copied to the clipboard.)")
 
     # ---- streams
@@ -901,6 +967,9 @@ class Viewer(tk.Tk):
                 w.bind("<ButtonRelease-1>", self._drag_end)
                 w.bind("<Double-Button-1>", lambda e, i=idx: self.show_single(None if self.single is not None else i))
                 w.bind("<Button-3>", lambda e, i=idx: self._context_menu(e, i))
+                if IS_MAC:  # Mac right-click / Control-click
+                    w.bind("<Button-2>", lambda e, i=idx: self._context_menu(e, i))
+                    w.bind("<Control-Button-1>", lambda e, i=idx: self._context_menu(e, i))
             self.tiles.append((idx, fr, img, name, status))
 
     # ---- drag & drop to swap

@@ -1,0 +1,109 @@
+# Builds Outside Cameras for Windows, macOS and Linux, tests that each one starts
+# and serves its TV page, and (for a version tag like v1.1.0) publishes a release.
+name: Build
+
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: write
+
+jobs:
+  build:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: OutsideCameras.exe
+          - os: macos-14            # Apple Silicon (M1 and newer)
+            asset: OutsideCameras-macOS.zip
+          - os: ubuntu-22.04        # older base = runs on more Linux versions
+            asset: OutsideCameras-Linux.tar.gz
+    runs-on: ${{ matrix.os }}
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - name: Install
+        run: python -m pip install -r requirements.txt
+
+      - name: Build (Windows)
+        if: runner.os == 'Windows'
+        run: python -m PyInstaller --noconfirm --onefile --windowed --name OutsideCameras --hidden-import pystray._win32 --icon src/camera.ico src/camviewer.py
+
+      - name: Build (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          python -m PyInstaller --noconfirm --windowed --name OutsideCameras --osx-bundle-identifier za.co.zanaz.outsidecameras --icon src/camera.ico src/camviewer.py
+          # Allow the local network (cameras, TV page) without extra questions
+          /usr/libexec/PlistBuddy -c "Add :NSLocalNetworkUsageDescription string 'Outside Cameras connects to your cameras and serves the TV page on your network.'" dist/OutsideCameras.app/Contents/Info.plist
+          codesign --force --deep --sign - dist/OutsideCameras.app
+          cd dist && ditto -c -k --keepParent OutsideCameras.app ../OutsideCameras-macOS.zip
+
+      - name: Build (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          python -m PyInstaller --noconfirm --onefile --windowed --name OutsideCameras src/camviewer.py
+          tar -czf OutsideCameras-Linux.tar.gz -C dist OutsideCameras
+
+      - name: Windows - move EXE
+        if: runner.os == 'Windows'
+        run: copy dist\OutsideCameras.exe OutsideCameras.exe
+        shell: cmd
+
+      # ---- test: start the program, check the TV page answers, stop it
+      - name: Test (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        run: |
+          $p = Start-Process .\OutsideCameras.exe -PassThru
+          $ok = $false
+          for ($i = 0; $i -lt 40 -and -not $ok; $i++) {
+            Start-Sleep 2
+            try { $r = Invoke-WebRequest http://127.0.0.1:8080/info -UseBasicParsing -TimeoutSec 3; $ok = $r.StatusCode -eq 200; $r.Content } catch {}
+          }
+          Stop-Process -Id $p.Id -Force
+          if (-not $ok) { throw "TV page did not answer" }
+
+      - name: Test (macOS)
+        if: runner.os == 'macOS'
+        run: |
+          dist/OutsideCameras.app/Contents/MacOS/OutsideCameras &
+          PID=$!
+          for i in $(seq 40); do sleep 2; curl -sf http://127.0.0.1:8080/info && OK=1 && break; done
+          kill $PID || true
+          test "$OK" = 1
+
+      - name: Test (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -qq && sudo apt-get install -y -qq xvfb
+          xvfb-run -a dist/OutsideCameras &
+          for i in $(seq 40); do sleep 2; curl -sf http://127.0.0.1:8080/info && OK=1 && break; done
+          pkill -f dist/OutsideCameras || true
+          test "$OK" = 1
+
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: ${{ matrix.asset }}
+
+  release:
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - uses: softprops/action-gh-release@v2
+        with:
+          files: assets/*
+          generate_release_notes: true
