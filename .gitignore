@@ -1,0 +1,10 @@
+# Build output (the EXE is published under GitHub Releases instead)
+build/
+dist/
+__pycache__/
+*.spec
+
+# Personal settings and local copies - contain camera logins / home addresses
+cameras.json
+camera_ips.txt
+for_Alma_PC/
