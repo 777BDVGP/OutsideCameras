@@ -18,7 +18,7 @@ jobs:
         include:
           - os: windows-latest
             asset: OutsideCameras.exe
-          - os: macos-14            # Apple Silicon (M1 and newer)
+          - os: macos-latest        # Apple Silicon (M1 and newer)
             asset: OutsideCameras-macOS.zip
           - os: ubuntu-22.04        # older base = runs on more Linux versions
             asset: OutsideCameras-Linux.tar.gz
